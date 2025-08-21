@@ -184,14 +184,14 @@ The 3D position of neurons on the surface of a 3D sphere
 //     let mut input_neurons = create_input_neurons_from_csv(path, sphere_rad, /*normalize=*/false);
 
 //     // 2) dimensions
-//     let n_all = input_neurons.dims()[0]; // 行数 = 点的总数
-//     let n_cols = input_neurons.dims()[1]; // 应该是 3
+//     let n_all = input_neurons.dims()[0];
+//     let n_cols = input_neurons.dims()[1];
 
-//     // --- 如果 CSV 里数量 < 你要的 input_size，选择一种策略 ---
+//     // If num in CSV < required input_size
 //     if n_all < input_size {
-//         // 方案 A：直接返回所有（也可 panic 或者做“重复采样”补足）
+//         // <Method> A：return all（ panic or duplilcate to fill）
 //         eprintln!(
-//             "[warn] CSV 只有 {} 个点，小于要求的 {}；将返回全部 {} 个。",
+//             "[warn] CSV has only {}，less than required {}；return all {}",
 //             n_all, input_size, n_all
 //         );
 //         return input_neurons;
@@ -202,14 +202,13 @@ The 3D position of neurons on the surface of a 3D sphere
 //     let do_random_pick = false;
 
 //     if do_random_pick {
-//         // 为每一行生成一个随机 key，对 key 排序并取前 k 的“行下标”
+//         // random key for each row
 //         let keys = arrayfire::randu::<f32>(arrayfire::Dim4::new(&[n_all, 1, 1, 1]));
 //         let (_sorted, idx) = arrayfire::sort_index(&keys, 0, false); // false=升序；true=降序，随意
-
-//         // 取前 k 个下标
+// 
 //         let randidx = arrayfire::rows(&idx, 0, (input_size as i64) - 1);
 
-//         // 组装 Indexer：第 0 维按 randidx 选行；第 1 维保留所有列 0..n_cols-1
+//         // indexer setup
 //         let mut idr = arrayfire::Indexer::default();
 //         idr.set_index(&randidx, 0, None);
 //         let seq_all_cols = arrayfire::Seq::new(0.0, (n_cols - 1) as f32, 1.0);
@@ -217,7 +216,7 @@ The 3D position of neurons on the surface of a 3D sphere
 
 //         input_neurons = arrayfire::index_gen(&input_neurons, idr);
 //     } else {
-//         // 3.2 确定性：取前 k 行
+//         // 3.2 deterministic select
 //         input_neurons = arrayfire::rows(&input_neurons, 0, (input_size as i64) - 1);
 //     }
 
@@ -229,34 +228,34 @@ The 3D position of neurons on the surface of a 3D sphere
 // ==========================================
 
 pub fn create_spaced_input_neuron_on_sphere_1D(
-    _sphere_rad: f32,   // 不再使用
+    _sphere_rad: f32,
     input_size: u64,
 ) -> arrayfire::Array<f32> {
     if input_size == 0 {
         return arrayfire::constant::<f32>(0.0, arrayfire::Dim4::new(&[0,3,1,1]));
     }
 
-    // 读取路径：优先用环境变量；没有就用默认文件名
+    // load CSV file
     let path = std::env::var("RAYBNN_NEURON_CSV")
         .unwrap_or_else(|_| "clean_neuron_xyz_random.csv".to_string());
 
-    // 读取 CSV：不归一化、不缩放（保持与 CSV 完全一致）
+    // read coordinate get from CSV
     let mut input_neurons = create_input_neurons_from_csv(&path, 1.0, false);
 
-    let n_all  = input_neurons.dims()[0]; // 行数
-    let n_cols = input_neurons.dims()[1]; // 应该是 3
+    let n_all  = input_neurons.dims()[0];
+    let n_cols = input_neurons.dims()[1]; 
 
     if n_all == 0 {
-        eprintln!("[warn] CSV 为空：{path}");
+        eprintln!("[warn] CSV is empty：{path}");
         return arrayfire::constant::<f32>(0.0, arrayfire::Dim4::new(&[0,3,1,1]));
     }
     if n_all < input_size {
-        eprintln!("[warn] CSV 只有 {} 行，小于要求的 {}；返回全部。", n_all, input_size);
+        eprintln!("[warn] CSV has only {} row，less than required {}；return all。", n_all, input_size);
         return input_neurons;
     }
 
-    // 抽取 input_size 个
-    let do_random_pick = true; // 想顺序取前 k 行就设为 false
+    // select input_size
+    let do_random_pick = true; // false = deterministic, true = random pick
     if do_random_pick {
         let keys = arrayfire::randu::<f32>(arrayfire::Dim4::new(&[n_all, 1, 1, 1]));
         let (_sorted, idx) = arrayfire::sort_index(&keys, 0, false); // 升序
