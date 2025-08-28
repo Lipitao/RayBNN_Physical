@@ -796,10 +796,74 @@ pub fn sphere_cell_collision_minibatch(
 
 	let split_idx = ((total_obj_size as f32)*nratio) as u64;
 
+	// generate glia and neuron positions
 	*neuron_pos = arrayfire::rows(&total_obj2, 0, (split_idx-1)  as i64);
 	
 	*glia_pos = arrayfire::rows(&total_obj2, split_idx  as i64, (total_obj_size-1)  as i64);
 
+	// cusutom hidden neuron selection
+	if let Ok(csv_path) = std::env::var("RAYBNN_HIDDEN_CSV") {
+		// 1) read csv, no normalization
+		let mut rdr = csv::ReaderBuilder::new()
+			.has_headers(true)
+			.trim(csv::Trim::All)
+			.from_path(&csv_path)
+			.expect("[RAYBNN_HIDDEN_CSV] cannot open CSV");
+
+		let mut xs = Vec::<f32>::new();
+		let mut ys = Vec::<f32>::new();
+		let mut zs = Vec::<f32>::new();
+		for rec in rdr.records() {
+			let r = rec.expect("[RAYBNN_HIDDEN_CSV] load error");
+			if r.len() < 3 { continue; }
+			xs.push(r[0].parse::<f32>().expect("x analyse error"));
+			ys.push(r[1].parse::<f32>().expect("y analyse error"));
+			zs.push(r[2].parse::<f32>().expect("z analyse error"));
+		}
+		let m = xs.len() as u64;
+		if m == 0 {
+			eprintln!("[RAYBNN_HIDDEN_CSV] CSV is empty，skipping hidden layer");
+		} else {
+			// 2) build ArrayFire array (M x 3)
+			let d  = arrayfire::Dim4::new(&[m, 1, 1, 1]);
+			let ax = arrayfire::Array::new(&xs, d);
+			let ay = arrayfire::Array::new(&ys, d);
+			let az = arrayfire::Array::new(&zs, d);
+			let mut csv_pts = arrayfire::join_many(1, vec![&ax, &ay, &az]); // (M x 3)
+
+			// 3) check neuron_pos dims
+			let total_n  = neuron_pos.dims()[0] as i64;
+			let in_n     = netdata.input_size  as i64;
+			let out_n    = netdata.output_size as i64;
+			let hidden_n = total_n - in_n - out_n;
+
+			if hidden_n <= 0 {
+				eprintln!("[RAYBNN_HIDDEN_CSV] hidden_n = 0（input & output full）");
+			} else {
+				// 4) let csv row match hidden_n
+				let have = csv_pts.dims()[0] as i64;
+				let csv_exact = if have >= hidden_n {
+					arrayfire::rows(&csv_pts, 0, hidden_n - 1)
+				} else {
+					let reps  = ((hidden_n + have - 1) / have) as u64;  // ceil(hidden_n / have)
+					let tiled = arrayfire::tile(&csv_pts, arrayfire::Dim4::new(&[reps, 1, 1, 1]));
+					arrayfire::rows(&tiled, 0, hidden_n - 1)
+				};
+
+				// 5) assign_gen replace hidden
+				let mut idx = arrayfire::Indexer::default();
+
+				let row_seq = arrayfire::Seq::new(in_n as f32, (in_n + hidden_n - 1) as f32, 1.0);
+				let col_seq = arrayfire::Seq::new(0.0, 2.0, 1.0);
+
+				let mut idx = arrayfire::Indexer::default();
+				idx.set_index(&row_seq, 0, Some(false));
+				idx.set_index(&col_seq, 1, Some(false));
+
+				arrayfire::assign_gen(neuron_pos, &idx, &csv_exact);
+			}
+		}
+	}
 
 
 }

@@ -88,7 +88,7 @@ fn main() {
 
 	//Set More Neural Network Parameters
 
-	let max_input_size: u64 = 162;
+	let max_input_size: u64 = 2;
 	let mut input_size: u64 = 2;
 
 
@@ -139,13 +139,13 @@ fn main() {
 
 
 	// ==========================================
-	// =============== TEST RANDOM===============
+	// =============== TEST CSV =================
 	// ==========================================
 
-	// let path = "/home/joseph/Desktop/raybnn/clean_neuron_xyz_random.csv";
+	let path = "/home/joseph/Desktop/raybnn/clean_neuron_xyz_random.csv";
 
-    // let pts = create_input_neurons_from_csv(path, 1.0, false);
-    // println!("from CSV dims = {:?}", pts.dims()); // expect [N, 3, 1, 1]
+    let pts = create_input_neurons_from_csv(path, 1.0, false);
+    println!("from CSV dims = {:?}", pts.dims()); // expect [N, 3, 1, 1]
 
     // let n = pts.dims().get()[0] as usize;
     // let mut host = vec![0f32; n * 3];
@@ -193,14 +193,16 @@ fn main() {
 
 
 	let TOTAL_RSSI_TESTX = raybnn::export::dataloader_f32::file_to_hash_cpu(
-		"./test_data/Alcala_TESTX.dat",
+		// "./test_data/Alcala_TESTX.dat",
+		"./test_data/XOR_TESTX.dat",
 		max_input_size,
 		batch_size*traj_size
 	);
 
 
 	let RSSI_TESTY = raybnn::export::dataloader_f32::file_to_hash_cpu(
-		"./test_data/Alcala_TESTY.dat",
+		// "./test_data/Alcala_TESTY.dat",
+		"./test_data/XOR_TESTY.dat",
 		output_size,
 		batch_size*traj_size
 	);
@@ -212,14 +214,16 @@ fn main() {
 
 
 	let TOTAL_RSSI_TRAINX = raybnn::export::dataloader_f32::file_to_hash_cpu(
-    	"./test_data/Alcala_TRAINX.dat",
+    	// "./test_data/Alcala_TRAINX.dat",
+		"./test_data/XOR_TRAINX.dat",
     	max_input_size,
 		batch_size*traj_size
     );
 
 
 	let RSSI_TRAINY = raybnn::export::dataloader_f32::file_to_hash_cpu(
-    	"./test_data/Alcala_TRAINY.dat",
+    	// "./test_data/Alcala_TRAINY.dat",
+		"./test_data/XOR_TRAINY.dat",
     	output_size,
 		batch_size*traj_size
     );
@@ -288,19 +292,16 @@ fn main() {
 			input_size
 		);
 
-		println!("-- check input_neurons --");
-		println!("dims = {:?}", input_neurons.dims());
+		let n = pts.dims().get()[0] as usize;
+		let mut host = vec![0f32; n * 3];
+		pts.host(&mut host);
 
-		let want = input_size as usize;
-		let got = input_neurons.dims().get()[0] as usize;
-		assert!(got == want, "expect {} rows, got {}", want, got);
-
-		let mut host = vec![0f32; got * 3];
-		input_neurons.host(&mut host);
-		for i in 0..got.min(5) {
-			println!("{:>4}: [{:.6}, {:.6}, {:.6}]",
-				i, host[i*3], host[i*3+1], host[i*3+2]);
-		}
+		for i in 0..n.min(10) {
+			let x = host[i];
+			let y = host[i + n];
+			let z = host[i + 2*n];
+			println!("{:>4}: [{:.6}, {:.6}, {:.6}]", i, x, y, z);
+		}	
 
 
 		////////////// Custom Neurons - V1 ///////////////////////
@@ -651,6 +652,11 @@ fn main() {
 
 		let start_time = std::time::Instant::now();
 
+		// add for accuracy and loss
+		let mut train_loss_hist: Vec<f32> = Vec::with_capacity(max_epoch as usize);
+		let mut train_acc_hist:  Vec<f32> = Vec::with_capacity(max_epoch as usize);
+
+
 		//Training Loop
 
 		for i in 0..max_epoch
@@ -711,6 +717,32 @@ fn main() {
 			{
 				loss_val2 = 0.99*loss_val2 + 0.01*loss_val;
 			}
+
+			// === NEW: record metrics before backward ===
+			// 记录每个 epoch 的原始 RMSE
+			train_loss_hist.push(loss_val);
+
+			// 记录 accuracy：
+			// - 多类别 (output_size > 1, one-hot) 用 argmax 计算；
+			// - 单输出 (output_size == 1) 默认为回归，先记 NaN（见文末可选二分类改法）。
+			let mut acc_val: f32 = f32::NAN;
+			if output_size > 1 {
+				let n_samples = (batch_size * traj_size) as u64;
+				let newdims = arrayfire::Dim4::new(&[output_size, n_samples, 1, 1]);
+				let yhat2 = arrayfire::moddims(&arrayfire::flat(&Yhat), newdims);
+				let y2    = arrayfire::moddims(&arrayfire::flat(&Y),    newdims);
+				let (_vp, pred_idx) = arrayfire::imax(&yhat2, 0);
+				let (_vt, true_idx) = arrayfire::imax(&y2,    0);
+				
+				let correct = arrayfire::eq(&pred_idx, &true_idx, false);
+				// 用 count_all 统计 true 的数量
+				let (sum_ok_u64, _sum_ok_imag) = arrayfire::count_all(&correct);
+				let sum_ok = sum_ok_u64 as f32;
+
+				acc_val = sum_ok / (n_samples as f32);
+
+			}
+			train_acc_hist.push(acc_val);
 
 
 			//Backward pass
@@ -786,6 +818,19 @@ fn main() {
 
 
 			alpha0 = (0.002/(loss_val  +  1e-10)).min(0.007);
+
+			// === NEW: export training curves (loss, acc) to CSV ===
+			{
+				let n_hist = train_loss_hist.len() as u64;
+				let loss_arr = arrayfire::Array::new(&train_loss_hist, arrayfire::Dim4::new(&[n_hist, 1, 1, 1]));
+				let acc_arr  = arrayfire::Array::new(&train_acc_hist,  arrayfire::Dim4::new(&[n_hist, 1, 1, 1]));
+				let metrics_arr = arrayfire::join(1, &loss_arr, &acc_arr); // [epoch, 2]
+
+				let save_filename = format!("train_metrics_3b_input{}.csv", input_size);
+				raybnn::export::dataloader_f32::write_arr_to_csv(&save_filename, &metrics_arr);
+			}
+
+
 
 			if ii == 11
 			{
