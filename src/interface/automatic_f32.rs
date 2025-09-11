@@ -263,9 +263,9 @@ pub fn create_start_archtecture(
 	let sim_steps: u64 = 5000;
 	
 
-	if active_size < 2
+	if active_size < 4
 	{
-		active_size = 2;
+		active_size = 4;
 	}
 	
 

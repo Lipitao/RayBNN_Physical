@@ -238,6 +238,7 @@ pub fn create_spaced_input_neuron_on_sphere_1D(
     // load CSV file
     let path = std::env::var("RAYBNN_NEURON_CSV")
         .unwrap_or_else(|_| "clean_neuron_xyz_random.csv".to_string());
+		// .unwrap_or_else(|_| "20_neuron.csv".to_string());
 
     // read coordinate get from CSV
     let mut input_neurons = create_input_neurons_from_csv(&path, 1.0, false);
