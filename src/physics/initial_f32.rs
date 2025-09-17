@@ -239,6 +239,8 @@ pub fn create_spaced_input_neuron_on_sphere_1D(
     let path = std::env::var("RAYBNN_NEURON_CSV")
         .unwrap_or_else(|_| "clean_neuron_xyz_random.csv".to_string());
 		// .unwrap_or_else(|_| "20_neuron.csv".to_string());
+    println!(">> using neuron CSV: {}", path);
+
 
     // read coordinate get from CSV
     let mut input_neurons = create_input_neurons_from_csv(&path, 1.0, false);
@@ -269,6 +271,17 @@ pub fn create_spaced_input_neuron_on_sphere_1D(
         input_neurons = arrayfire::index_gen(&input_neurons, idr);
     } else {
         input_neurons = arrayfire::rows(&input_neurons, 0, (input_size as i64) - 1);
+    }
+
+    let sel = input_neurons.dims()[0];
+    let mut h2 = vec![0f32; (sel*n_cols) as usize];
+    input_neurons.host(&mut h2);
+    println!(">> selected {} points for input", sel);
+    for i in 0..usize::min(sel as usize, 5) {
+        println!(
+            "   SELECT {:>4}: [{:.6}, {:.6}, {:.6}]",
+            i, h2[i], h2[i + sel as usize], h2[i + 2*sel as usize]
+        );
     }
 
     input_neurons

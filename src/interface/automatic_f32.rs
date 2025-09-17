@@ -263,9 +263,9 @@ pub fn create_start_archtecture(
 	let sim_steps: u64 = 5000;
 	
 
-	if active_size < 4
+	if active_size < 5
 	{
-		active_size = 4;
+		active_size = 5;
 	}
 	
 
@@ -398,30 +398,50 @@ pub fn create_start_archtecture(
 	);
 	*/
 
-	sort_neuron_pos_sphere(&mut neuron_pos);
+	// ==========================================
+	// =============== ORIGINAL BEGIN=============
+	// ==========================================
+	// where create hidden neurons in create_start_archtecture
+	// sort_neuron_pos_sphere(&mut neuron_pos);
 
 
-	let sqrt_input = (input_size as f32).sqrt().ceil() as u64 ;
-	let plane_shape = vec![sqrt_input, sqrt_input];
+	// let sqrt_input = (input_size as f32).sqrt().ceil() as u64 ;
+	// let plane_shape = vec![sqrt_input, sqrt_input];
 
-	let mut input_neurons = plane_surface_on_NDsphere(
-		&plane_shape,
+	// let mut input_neurons = plane_surface_on_NDsphere(
+	// 	&plane_shape,
 	
-		sphere_radius+(neuron_rad*2.0),
-	);
+	// 	sphere_radius+(neuron_rad*2.0),
+	// );
 
 
-	if input_neurons.dims()[0] > input_size
-	{
-		input_neurons = arrayfire::rows(&input_neurons, 0, (input_size-1)  as i64);
-	}
+	// if input_neurons.dims()[0] > input_size
+	// {
+	// 	input_neurons = arrayfire::rows(&input_neurons, 0, (input_size-1)  as i64);
+	// }
 
-	neuron_pos = arrayfire::join(0, &input_neurons, &neuron_pos);
+	// neuron_pos = arrayfire::join(0, &input_neurons, &neuron_pos);
 
 
-	let output_neurons = arrayfire::constant::<f32>(0.0,arrayfire::Dim4::new(&[output_size,space_dims,1,1]));
+	// let output_neurons = arrayfire::constant::<f32>(0.0,arrayfire::Dim4::new(&[output_size,space_dims,1,1]));
 
-	neuron_pos = arrayfire::join(0, &neuron_pos, &output_neurons);
+	// neuron_pos = arrayfire::join(0, &neuron_pos, &output_neurons);
+	// till here
+	// ==========================================
+	// =============== ORIGINAL END =============
+	// ==========================================
+
+
+	// ==========================================
+	// =============== TEST START   =============
+	// ==========================================
+
+
+	
+	// ==========================================
+	// =============== TEST END     =============
+	// ==========================================
+
 
 	netdata.active_size = neuron_pos.dims()[0];
 
@@ -564,7 +584,7 @@ pub fn create_start_archtecture(
 		&mut WRowIdxCOO,
 		&mut WColIdx
     );
-
+ 
 	let neuron_num = neuron_pos.dims()[0];
 
 

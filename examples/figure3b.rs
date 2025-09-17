@@ -18,7 +18,7 @@ const BACK_END: arrayfire::Backend = arrayfire::Backend::CUDA;
 const DEVICE: i32 = 0;
 
 // TEST after training；False if only training
-const DO_TEST_EVAL: bool = false;
+const DO_TEST_EVAL: bool = true;
 
 use raybnn::physics::update_f32::add_neuron_option_type;
 use raybnn::physics::initial_f32::create_spaced_input_neuron_on_sphere;
@@ -36,9 +36,10 @@ fn main() {
     arrayfire::sync(DEVICE);
 
     //Set Parameters
-    let conn_vec: Vec<u64> = vec![4,4,4,4,4,4,4,4,4,4];
-    let neuron_size_vec: Vec<u64> = vec![4,4,4,4,4,4,4,4,4,4];
-    let arg_input_vec: Vec<u64> = vec![2,2,2,2,2,2,2,2,2,2];
+
+    let conn_vec: Vec<u64> = vec![4];
+    let neuron_size_vec: Vec<u64> = vec![5];
+    let arg_input_vec: Vec<u64> = vec![2];
 
     let dir_path = "/tmp/".to_string();
 
@@ -538,7 +539,7 @@ fn main() {
             raybnn::optimal::gd_f32::adam(0.9, 0.999, &mut grad, &mut mt, &mut vt);
 
             // a bit larger lr cap to escape zero outputs
-            alpha0 = (0.002 / (loss_val + 1e-10)).min(0.02);
+            alpha0 = (0.003 / (loss_val + 1e-10)).min(0.02);
 
             // export training curves (loss, acc)
             {
@@ -559,16 +560,22 @@ fn main() {
             arch_search.neural_network.network_params =
                 arch_search.neural_network.network_params + (alpha0 * -grad.clone());
 
-            if (i > 300) && ((i % 50) == 0) {
-                if (prev_loss - loss_val).abs() / loss_val < 0.007 {
-                    break;
-                }
-                prev_loss = loss_val;
-            }
+            // if (i > 300) && ((i % 50) == 0) {
+            //     if (prev_loss - loss_val).abs() / loss_val < 0.007 {
+            //         break;
+            //     }
+            //     prev_loss = loss_val;
+            // }
         }
 
         // ==== Evaluate TEST accuracy over all test batches (toggle) ====
         if DO_TEST_EVAL {
+                        
+            
+            // [A] 4 type counter：00,01,10,11
+            let mut tot = [0u64; 4];
+            let mut cor = [0u64; 4];
+
             let mut correct_all: u64 = 0;
             let mut total_all: u64 = 0;
 
@@ -624,6 +631,59 @@ fn main() {
 
                 correct_all += ok_u64;
                 total_all += test_Y_batch.elements() as u64;
+
+                // [B] 统计每种输入模式(00/01/10/11)的样本数与正确数
+                // 取两个输入通道（维度与 Yhat 对齐：1×batch×traj×1）
+                let x0 = arrayfire::rows(&test_X_batch, 0, 0);
+                let x1 = arrayfire::rows(&test_X_batch, 1, 1);
+
+                // 二值化输入到 0/1（如果原始就是 0/1，这步等价；存在噪声则更稳）
+                let half_x  = arrayfire::constant::<f32>(0.5, x0.dims());
+                let ones_x  = arrayfire::constant::<f32>(1.0, x0.dims());
+                let zeros_x = arrayfire::constant::<f32>(0.0, x0.dims());
+                let x0b = arrayfire::select(&ones_x, &arrayfire::ge(&x0, &half_x, false), &zeros_x);
+                let x1b = arrayfire::select(&ones_x, &arrayfire::ge(&x1, &half_x, false), &zeros_x);
+
+                // 四类掩码
+                let is00 = arrayfire::and(
+                    &arrayfire::eq(&x0b, &zeros_x, false),
+                    &arrayfire::eq(&x1b, &zeros_x, false),
+                    false,
+                );
+                let is01 = arrayfire::and(
+                    &arrayfire::eq(&x0b, &zeros_x, false),
+                    &arrayfire::eq(&x1b, &ones_x,  false),
+                    false,
+                );
+                let is10 = arrayfire::and(
+                    &arrayfire::eq(&x0b, &ones_x,  false),
+                    &arrayfire::eq(&x1b, &zeros_x, false),
+                    false,
+                );
+                let is11 = arrayfire::and(
+                    &arrayfire::eq(&x0b, &ones_x,  false),
+                    &arrayfire::eq(&x1b, &ones_x,  false),
+                    false,
+                );
+
+                // 各类样本总数
+                let (t00, _) = arrayfire::count_all(&is00);
+                let (t01, _) = arrayfire::count_all(&is01);
+                let (t10, _) = arrayfire::count_all(&is10);
+                let (t11, _) = arrayfire::count_all(&is11);
+
+                // 各类“预测正确”的样本数（与 correct_mask 取 AND）
+                let (c00, _) = arrayfire::count_all(&arrayfire::and(&is00, &correct_mask, false));
+                let (c01, _) = arrayfire::count_all(&arrayfire::and(&is01, &correct_mask, false));
+                let (c10, _) = arrayfire::count_all(&arrayfire::and(&is10, &correct_mask, false));
+                let (c11, _) = arrayfire::count_all(&arrayfire::and(&is11, &correct_mask, false));
+
+                // 累加到全局计数器
+                tot[0] += t00; cor[0] += c00;
+                tot[1] += t01; cor[1] += c01;
+                tot[2] += t10; cor[2] += c10;
+                tot[3] += t11; cor[3] += c11;
+
             }
 
             let test_acc = (correct_all as f32) / (total_all as f32);
@@ -631,6 +691,15 @@ fn main() {
                 "Binary accuracy on TEST set: {:.4} (over {} samples)",
                 test_acc, total_all
             );
+
+            // [C] 分模式准确率打印
+            let acc = |c: u64, t: u64| if t > 0 { (c as f32) / (t as f32) } else { 0.0 };
+            println!("Per-pattern accuracy:");
+            println!("  00: {}/{} = {:.3}", cor[0], tot[0], acc(cor[0], tot[0]));
+            println!("  01: {}/{} = {:.3}", cor[1], tot[1], acc(cor[1], tot[1]));
+            println!("  10: {}/{} = {:.3}", cor[2], tot[2], acc(cor[2], tot[2]));
+            println!("  11: {}/{} = {:.3}", cor[3], tot[3], acc(cor[3], tot[3]));
+
         }
 
         arrayfire::sync(DEVICE);
