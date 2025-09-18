@@ -251,6 +251,7 @@ fn main() {
             println!("(fix) hidden_size(after limit) = {}", target_hidden);
         }
         // === End custom hidden block ===
+        
         // === DEBUG: 实际被激活使用的 Hidden（基于 neuron_idx 的顺序） ===
         {
             let nn = &arch_search.neural_network;
@@ -309,6 +310,62 @@ fn main() {
             }
         }
         // === END DEBUG ===
+        // ---- after: nn.neuron_pos = join(0, &tmp, &output_rows); ----
+
+        // 1) reindex to match the 2+5+1 layout
+        {
+            let total_rows = arch_search.neural_network.neuron_pos.dims().get()[0] as u64;
+            let idx_host: Vec<i32> = (0..(total_rows as i32)).collect();
+            arch_search.neural_network.neuron_idx =
+                arrayfire::Array::new(&idx_host, arrayfire::Dim4::new(&[total_rows, 1, 1, 1]));
+            println!("(reindex) neuron_idx reset to [0..{}]", total_rows as i64 - 1);
+        }
+
+        // 2) force OUTPUT coords = CSV 最后一行（不再依赖 neuron_idx 的旧映射）
+        {
+            let nn = &mut arch_search.neural_network;
+
+            let out_sz      = nn.netdata.output_size as usize;          // = 1
+            let rows_total  = nn.neuron_pos.dims().get()[0] as usize;   // = 8 (2+5+1)
+            let cols_total  = nn.neuron_pos.dims().get()[1] as usize;
+
+            // CSV last row
+            let n_pts  = pts.dims().get()[0] as i64;
+            let p_cols = pts.dims().get()[1] as usize;
+            let last   = arrayfire::rows(&pts, n_pts - 1, n_pts - 1);   // [1,3,1,1]
+            let mut last_host = vec![0f32; p_cols];
+            last.host(&mut last_host);
+
+            // host copy, overwrite the **last out_sz rows**
+            let mut pos_host = vec![0f32; rows_total * cols_total];
+            nn.neuron_pos.host(&mut pos_host);
+
+            for j in 0..out_sz {
+                let row = rows_total - out_sz + j; // the last row(s) are outputs in 2+5+1 layout
+                pos_host[row + 0*rows_total] = last_host[0];
+                if cols_total > 1 && p_cols > 1 { pos_host[row + 1*rows_total] = last_host[1]; }
+                if cols_total > 2 && p_cols > 2 { pos_host[row + 2*rows_total] = last_host[2]; }
+            }
+
+            nn.neuron_pos = arrayfire::Array::new(
+                &pos_host,
+                arrayfire::Dim4::new(&[rows_total as u64, cols_total as u64, 1, 1])
+            );
+
+            // sanity print: now the used output must be the CSV last row
+            let pos_ordered = arrayfire::lookup(&nn.neuron_pos, &nn.neuron_idx, 0);
+            let out_pos = arrayfire::rows(&pos_ordered,
+                (rows_total as i64) - (out_sz as i64),
+                (rows_total as i64) - 1
+            );
+            println!("(force-out B) output set to CSV last row [{:.4}, {:.4}, {:.4}]",
+                last_host.get(0).copied().unwrap_or(0.0),
+                last_host.get(1).copied().unwrap_or(0.0),
+                last_host.get(2).copied().unwrap_or(0.0)
+            );
+            arrayfire::print(&out_pos);
+        }
+
 
         //
 
@@ -364,6 +421,8 @@ fn main() {
         let mut active_size = arch_search.neural_network.neuron_idx.dims()[0];
         arch_search.neural_network.netdata.active_size = active_size;
 
+
+        
         WRowIdxCOO =
             raybnn::graph::large_sparse_i32::CSR_to_COO(&arch_search.neural_network.WRowIdxCSR);
 
@@ -413,29 +472,6 @@ fn main() {
             (active_size - output_size) as i64,
             (active_size - 1) as i64,
         );
-
-        // check output neuron coord
-        // === DEBUG: 查看 Output Neuron 坐标（修正版） ===
-        {
-            // 1) 先按当前激活顺序重排坐标表（行=神经元，列=坐标维）
-            let pos_ordered = arrayfire::lookup(
-                &arch_search.neural_network.neuron_pos,
-                &arch_search.neural_network.neuron_idx,
-                0, // 沿第0维(行)用索引重排
-            );
-
-            // 2) 取最后 output_size 行（即输出神经元），包含所有列(x,y,以及可能的z)
-            let active_size_i64 = arch_search.neural_network.neuron_idx.dims()[0] as i64;
-            let out_lo = active_size_i64 - output_size as i64;
-            let out_hi = active_size_i64 - 1;
-            let out_pos = arrayfire::rows(&pos_ordered, out_lo, out_hi);
-
-            println!("pos_ordered dims = {:?}", pos_ordered.dims()); // 期望: [active_size, coord_dim, 1, 1]
-            println!("out_pos dims     = {:?}", out_pos.dims());     // 期望: [output_size, coord_dim, 1, 1]
-            arrayfire::print(&out_pos);
-        }
-        // === DEBUG 结束 ===
-        //
 
         let Qslices: u64 = Q.dims()[2];
 

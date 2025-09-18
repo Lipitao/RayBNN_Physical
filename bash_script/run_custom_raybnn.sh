@@ -1,9 +1,5 @@
 #!/bin/bash
 set -euo pipefail
-pip install scikit-learn matplotlib pandas openpyxl
-apt update
-apt install wget git curl git-lfs
-
 
 #############################
 # Set up Parameters
