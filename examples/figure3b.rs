@@ -161,68 +161,154 @@ fn main() {
         let n = pts.dims().get()[0] as usize;
         let mut host = vec![0f32; n * 3];
         pts.host(&mut host);
-        for i in 0..n.min(10) {
-            let x = host[i];
-            let y = host[i + n];
-            let z = host[i + 2 * n];
-            println!("{:>4}: [{:.6}, {:.6}, {:.6}]", i, x, y, z);
-        }
+
+        // println!("First 10 points from CSV:");
+        // for i in 0..n.min(10) {
+        //     let x = host[i];
+        //     let y = host[i + n];
+        //     let z = host[i + 2 * n];
+        //     println!("{:>4}: [{:.6}, {:.6}, {:.6}]", i, x, y, z);
+        // }
 
         arch_search.neural_network.neuron_pos =
             arrayfire::join(0, &input_neurons, &arch_search.neural_network.neuron_pos);
 
         //
-        // === Custom hidden neuron positions from CSV ===
+        // === Custom hidden neuron positions from CSV (互斥 + 限制数量) ===
         {
             let nn = &mut arch_search.neural_network;
 
-            let total = nn.neuron_pos.dims().get()[0];
-            let in_sz = nn.netdata.input_size;
-            let out_sz = nn.netdata.output_size;
+            let in_sz  = nn.netdata.input_size as i32;   // 例如 2
+            let out_sz = nn.netdata.output_size as i32;  // 例如 1
+            let target_hidden: i32 = 5;                  // ← 你要的 hidden 个数（也可从配置取）
 
-            // Keep inputs, keep outputs, replace hidden with CSV `pts`
+            // 1) 取当前 inputs / outputs（按激活顺序）
+            let total_old = nn.neuron_pos.dims().get()[0] as i32;
             let input_rows  = arrayfire::rows(&nn.neuron_pos, 0, (in_sz - 1) as i64);
-            let output_rows = arrayfire::rows(&nn.neuron_pos, (total - out_sz) as i64, (total - 1) as i64);
+            let output_rows = arrayfire::rows(&nn.neuron_pos, (total_old - out_sz) as i64, (total_old - 1) as i64);
 
-            let my_hidden = pts.clone(); // [N,3,1,1]
+            // 2) 主机侧做“坐标去重”：避开 inputs 与 outputs
+            let n_pts = pts.dims().get()[0] as usize; // CSV 行数
+            let mut used = vec![false; n_pts];
 
+            // 拷 CSV
+            let mut pts_host = vec![0f32; n_pts * 3];
+            pts.host(&mut pts_host);
+
+            // 拷 inputs
+            let in_rows = in_sz as usize;
+            let mut in_host = vec![0f32; in_rows * 3];
+            if in_rows > 0 { input_rows.host(&mut in_host); }
+
+            // 拷 outputs
+            let out_rows = out_sz as usize;
+            let mut out_host = vec![0f32; out_rows * 3];
+            if out_rows > 0 { output_rows.host(&mut out_host); }
+
+            let eps = 1e-4f32;
+            let mut exists_in = |x: f32, y: f32, z: f32, tbl: &Vec<f32>, rows: usize| -> bool {
+                if rows == 0 { return false; }
+                for r in 0..rows {
+                    let tx = tbl[r + 0*rows];
+                    let ty = tbl[r + 1*rows];
+                    let tz = tbl[r + 2*rows];
+                    if (x - tx).abs() <= eps && (y - ty).abs() <= eps && (z - tz).abs() <= eps { return true; }
+                }
+                false
+            };
+            for i in 0..n_pts {
+                let px = pts_host[i + 0*n_pts];
+                let py = pts_host[i + 1*n_pts];
+                let pz = pts_host[i + 2*n_pts];
+                if exists_in(px, py, pz, &in_host, in_rows) || exists_in(px, py, pz, &out_host, out_rows) {
+                    used[i] = true;
+                }
+            }
+
+            // 3) 选择“未被占用”的 CSV 作为 hidden 索引，并限制到 target_hidden 个
+            let mut hidden_idx_host: Vec<i32> = Vec::new();
+            for i in 0..(n_pts as i32) {
+                if !used[i as usize] { hidden_idx_host.push(i); }
+                if hidden_idx_host.len() as i32 == target_hidden { break; }
+            }
+            assert!(hidden_idx_host.len() as i32 == target_hidden, "CSV 可用点不足以组成 {target_hidden} 个 hidden");
+
+            let hidden_idx = arrayfire::Array::new(
+                &hidden_idx_host,
+                arrayfire::Dim4::new(&[hidden_idx_host.len() as u64, 1, 1, 1])
+            );
+            let my_hidden = arrayfire::lookup(&pts, &hidden_idx, 0); // [target_hidden, 3]
+
+            // 4) 重新拼装 neuron_pos = [inputs; my_hidden; outputs]
             let tmp = arrayfire::join(0, &input_rows, &my_hidden);
             nn.neuron_pos = arrayfire::join(0, &tmp, &output_rows);
+
+            // 5) 同步重建 neuron_idx = 0..active_sz-1（与上面的新顺序一致）
+            let active_sz = in_sz + target_hidden + out_sz; // 例如 2+5+1=8
+            let idx_host: Vec<i32> = (0..active_sz).collect();
+            nn.neuron_idx = arrayfire::Array::new(&idx_host, arrayfire::Dim4::new(&[active_sz as u64, 1, 1, 1]));
+
+            println!("(fix) hidden_size(after limit) = {}", target_hidden);
         }
         // === End custom hidden block ===
-        // —— 打印隐藏层数量 + 前几行坐标（用 pts，最省事）——
-        {
-            let in_sz  = arch_search.neural_network.netdata.input_size;
-            let out_sz = arch_search.neural_network.netdata.output_size;
-            let total  = arch_search.neural_network.neuron_pos.dims().get()[0];
-
-            // 打印隐藏层数量（不用切片也能算出来）
-            let hidden_count = total - in_sz - out_sz;
-            println!("hidden_count = {}", hidden_count);
-
-            // 打印 CSV 里前 5 个点（pts 正是你刚写入的隐藏层）
-            let n = pts.dims().get()[0] as usize;
-            let mut host = vec![0f32; n * 3];
-            pts.host(&mut host);                 // 把 GPU 数据拷到 CPU 打印
-            for i in 0..n.min(5) {
-                let x = host[i];
-                let y = host[i + n];
-                let z = host[i + 2*n];
-                println!("hidden[{i}] = [{x:.6}, {y:.6}, {z:.6}]");
-            }
-        }
-
-        // 可选：核对 neuron_pos 中的 hidden 与 pts 是否一致
+        // === DEBUG: 实际被激活使用的 Hidden（基于 neuron_idx 的顺序） ===
         {
             let nn = &arch_search.neural_network;
-            let total = nn.neuron_pos.dims().get()[0];
-            let in_sz  = nn.netdata.input_size;
-            let out_sz = nn.netdata.output_size;
 
-            let hidden = arrayfire::rows(&nn.neuron_pos, in_sz as i64, (total - out_sz - 1) as i64);
-            let diff = arrayfire::sum_all(&arrayfire::abs(&(hidden - pts.clone()))).0;
-            println!("hidden equals pts? {}", diff < 1e-6);
+            let active_sz = nn.neuron_idx.dims().get()[0] as i64;
+            let in_sz     = nn.netdata.input_size as i64;
+            let out_sz    = nn.netdata.output_size as i64;
+
+            // 若你上面已定义了 pos_ordered，可复用；否则这一行会重新生成
+            let pos_ordered = arrayfire::lookup(&nn.neuron_pos, &nn.neuron_idx, 0);
+
+            // Hidden 段在“激活顺序”里的区间：[in_sz, active_sz - out_sz - 1]
+            let hid_lo = in_sz;
+            let hid_hi = active_sz - out_sz - 1;
+
+            if hid_hi >= hid_lo {
+                let hid_pos = arrayfire::rows(&pos_ordered, hid_lo, hid_hi);
+                println!("(USED) hidden_size = {}, indices = [{}..={}]", hid_hi - hid_lo + 1, hid_lo, hid_hi);
+                arrayfire::print(&hid_pos);
+
+                // （可选）把这些 Hidden 映射回 CSV 的行号（便于核对）
+                let rows = hid_pos.dims().get()[0] as usize;
+                let cols = hid_pos.dims().get()[1] as usize;
+
+                let mut hid_host = vec![0f32; rows * cols];
+                hid_pos.host(&mut hid_host);
+
+                let p_rows = pts.dims().get()[0] as usize;
+                let p_cols = pts.dims().get()[1] as usize;
+                let mut pts_host = vec![0f32; p_rows * p_cols];
+                pts.host(&mut pts_host);
+
+                let eps = 1e-4f32;
+                for i in 0..rows {
+                    let hx = hid_host[i + 0*rows];
+                    let hy = hid_host[i + 1*rows];
+                    let hz = if cols > 2 { hid_host[i + 2*rows] } else { 0.0 };
+
+                    let mut found: Option<usize> = None;
+                    for r in 0..p_rows {
+                        let px = pts_host[r + 0*p_rows];
+                        let py = pts_host[r + 1*p_rows];
+                        let pz = if p_cols > 2 { pts_host[r + 2*p_rows] } else { 0.0 };
+                        if (hx - px).abs() <= eps && (hy - py).abs() <= eps && (hz - pz).abs() <= eps {
+                            found = Some(r);
+                            break;
+                        }
+                    }
+                    match found {
+                        Some(r) => println!("(USED) hidden[{i:>2}] <- CSV row {r}"),
+                        None    => println!("(USED) hidden[{i:>2}] <- CSV row (not found)"),
+                    }
+                }
+            } else {
+                println!("(USED) hidden_size = 0");
+            }
         }
+        // === END DEBUG ===
 
         //
 
@@ -327,6 +413,30 @@ fn main() {
             (active_size - output_size) as i64,
             (active_size - 1) as i64,
         );
+
+        // check output neuron coord
+        // === DEBUG: 查看 Output Neuron 坐标（修正版） ===
+        {
+            // 1) 先按当前激活顺序重排坐标表（行=神经元，列=坐标维）
+            let pos_ordered = arrayfire::lookup(
+                &arch_search.neural_network.neuron_pos,
+                &arch_search.neural_network.neuron_idx,
+                0, // 沿第0维(行)用索引重排
+            );
+
+            // 2) 取最后 output_size 行（即输出神经元），包含所有列(x,y,以及可能的z)
+            let active_size_i64 = arch_search.neural_network.neuron_idx.dims()[0] as i64;
+            let out_lo = active_size_i64 - output_size as i64;
+            let out_hi = active_size_i64 - 1;
+            let out_pos = arrayfire::rows(&pos_ordered, out_lo, out_hi);
+
+            println!("pos_ordered dims = {:?}", pos_ordered.dims()); // 期望: [active_size, coord_dim, 1, 1]
+            println!("out_pos dims     = {:?}", out_pos.dims());     // 期望: [output_size, coord_dim, 1, 1]
+            arrayfire::print(&out_pos);
+        }
+        // === DEBUG 结束 ===
+        //
+
         let Qslices: u64 = Q.dims()[2];
 
         let mut WRowIdxCOO2 =
