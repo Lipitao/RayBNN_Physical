@@ -156,6 +156,7 @@ fn main() {
             arch_search.neural_network.netdata.sphere_rad + 0.2,
             input_size,
         );
+        
 
         let n = pts.dims().get()[0] as usize;
         let mut host = vec![0f32; n * 3];
@@ -169,6 +170,61 @@ fn main() {
 
         arch_search.neural_network.neuron_pos =
             arrayfire::join(0, &input_neurons, &arch_search.neural_network.neuron_pos);
+
+        //
+        // === Custom hidden neuron positions from CSV ===
+        {
+            let nn = &mut arch_search.neural_network;
+
+            let total = nn.neuron_pos.dims().get()[0];
+            let in_sz = nn.netdata.input_size;
+            let out_sz = nn.netdata.output_size;
+
+            // Keep inputs, keep outputs, replace hidden with CSV `pts`
+            let input_rows  = arrayfire::rows(&nn.neuron_pos, 0, (in_sz - 1) as i64);
+            let output_rows = arrayfire::rows(&nn.neuron_pos, (total - out_sz) as i64, (total - 1) as i64);
+
+            let my_hidden = pts.clone(); // [N,3,1,1]
+
+            let tmp = arrayfire::join(0, &input_rows, &my_hidden);
+            nn.neuron_pos = arrayfire::join(0, &tmp, &output_rows);
+        }
+        // === End custom hidden block ===
+        // —— 打印隐藏层数量 + 前几行坐标（用 pts，最省事）——
+        {
+            let in_sz  = arch_search.neural_network.netdata.input_size;
+            let out_sz = arch_search.neural_network.netdata.output_size;
+            let total  = arch_search.neural_network.neuron_pos.dims().get()[0];
+
+            // 打印隐藏层数量（不用切片也能算出来）
+            let hidden_count = total - in_sz - out_sz;
+            println!("hidden_count = {}", hidden_count);
+
+            // 打印 CSV 里前 5 个点（pts 正是你刚写入的隐藏层）
+            let n = pts.dims().get()[0] as usize;
+            let mut host = vec![0f32; n * 3];
+            pts.host(&mut host);                 // 把 GPU 数据拷到 CPU 打印
+            for i in 0..n.min(5) {
+                let x = host[i];
+                let y = host[i + n];
+                let z = host[i + 2*n];
+                println!("hidden[{i}] = [{x:.6}, {y:.6}, {z:.6}]");
+            }
+        }
+
+        // 可选：核对 neuron_pos 中的 hidden 与 pts 是否一致
+        {
+            let nn = &arch_search.neural_network;
+            let total = nn.neuron_pos.dims().get()[0];
+            let in_sz  = nn.netdata.input_size;
+            let out_sz = nn.netdata.output_size;
+
+            let hidden = arrayfire::rows(&nn.neuron_pos, in_sz as i64, (total - out_sz - 1) as i64);
+            let diff = arrayfire::sum_all(&arrayfire::abs(&(hidden - pts.clone()))).0;
+            println!("hidden equals pts? {}", diff < 1e-6);
+        }
+
+        //
 
         arch_search.neural_network.netdata.active_size =
             arch_search.neural_network.neuron_pos.dims()[0];
@@ -632,19 +688,19 @@ fn main() {
                 correct_all += ok_u64;
                 total_all += test_Y_batch.elements() as u64;
 
-                // [B] 统计每种输入模式(00/01/10/11)的样本数与正确数
+                // [B] stats per category (00/01/10/11) samples number & correct number
                 // 取两个输入通道（维度与 Yhat 对齐：1×batch×traj×1）
                 let x0 = arrayfire::rows(&test_X_batch, 0, 0);
                 let x1 = arrayfire::rows(&test_X_batch, 1, 1);
 
-                // 二值化输入到 0/1（如果原始就是 0/1，这步等价；存在噪声则更稳）
+                // binarize to 0/1
                 let half_x  = arrayfire::constant::<f32>(0.5, x0.dims());
                 let ones_x  = arrayfire::constant::<f32>(1.0, x0.dims());
                 let zeros_x = arrayfire::constant::<f32>(0.0, x0.dims());
                 let x0b = arrayfire::select(&ones_x, &arrayfire::ge(&x0, &half_x, false), &zeros_x);
                 let x1b = arrayfire::select(&ones_x, &arrayfire::ge(&x1, &half_x, false), &zeros_x);
 
-                // 四类掩码
+                // four masks for 00,01,10,11
                 let is00 = arrayfire::and(
                     &arrayfire::eq(&x0b, &zeros_x, false),
                     &arrayfire::eq(&x1b, &zeros_x, false),
@@ -692,7 +748,7 @@ fn main() {
                 test_acc, total_all
             );
 
-            // [C] 分模式准确率打印
+            // [C] print acc base on category
             let acc = |c: u64, t: u64| if t > 0 { (c as f32) / (t as f32) } else { 0.0 };
             println!("Per-pattern accuracy:");
             println!("  00: {}/{} = {:.3}", cor[0], tot[0], acc(cor[0], tot[0]));

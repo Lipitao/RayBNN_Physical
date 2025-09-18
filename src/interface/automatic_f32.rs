@@ -156,6 +156,8 @@ use crate::interface::autotrain_f32::loss_status_type;
 
 use crate::interface::autotrain_f32::train_network_options_type;
 
+use crate::physics::initial_f32::create_input_neurons_from_csv;
+
 
 use serde::{Serialize, Deserialize};
 
@@ -335,7 +337,7 @@ pub fn create_start_archtecture(
 	let mut WRowIdxCSR = arrayfire::constant::<i32>(0,temp_dims);
 	let mut WColIdx = arrayfire::constant::<i32>(0,temp_dims);
 
-
+	// key
 	sphere_cell_collision_minibatch(
 		&netdata,
 		&mut glia_pos,
@@ -397,40 +399,38 @@ pub fn create_start_archtecture(
 		sphere_radius
 	);
 	*/
-
+	
+	// where create hidden neurons in create_start_archtecture
 	// ==========================================
 	// =============== ORIGINAL BEGIN=============
 	// ==========================================
-	// where create hidden neurons in create_start_archtecture
-	// sort_neuron_pos_sphere(&mut neuron_pos);
+	sort_neuron_pos_sphere(&mut neuron_pos);
 
+	let sqrt_input = (input_size as f32).sqrt().ceil() as u64 ;
+	let plane_shape = vec![sqrt_input, sqrt_input];
 
-	// let sqrt_input = (input_size as f32).sqrt().ceil() as u64 ;
-	// let plane_shape = vec![sqrt_input, sqrt_input];
-
-	// let mut input_neurons = plane_surface_on_NDsphere(
-	// 	&plane_shape,
+	let mut input_neurons = plane_surface_on_NDsphere(
+		&plane_shape,
 	
-	// 	sphere_radius+(neuron_rad*2.0),
-	// );
+		sphere_radius+(neuron_rad*2.0),
+	);
 
 
-	// if input_neurons.dims()[0] > input_size
-	// {
-	// 	input_neurons = arrayfire::rows(&input_neurons, 0, (input_size-1)  as i64);
-	// }
+	if input_neurons.dims()[0] > input_size
+	{
+		input_neurons = arrayfire::rows(&input_neurons, 0, (input_size-1)  as i64);
+	}
 
-	// neuron_pos = arrayfire::join(0, &input_neurons, &neuron_pos);
+	neuron_pos = arrayfire::join(0, &input_neurons, &neuron_pos);
 
 
-	// let output_neurons = arrayfire::constant::<f32>(0.0,arrayfire::Dim4::new(&[output_size,space_dims,1,1]));
+	let output_neurons = arrayfire::constant::<f32>(0.0,arrayfire::Dim4::new(&[output_size,space_dims,1,1]));
 
-	// neuron_pos = arrayfire::join(0, &neuron_pos, &output_neurons);
-	// till here
+	neuron_pos = arrayfire::join(0, &neuron_pos, &output_neurons);
 	// ==========================================
 	// =============== ORIGINAL END =============
 	// ==========================================
-
+	// till here
 
 	// ==========================================
 	// =============== TEST START   =============
